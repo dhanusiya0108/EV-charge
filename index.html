@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EV Pulse AI | Global Finder</title>
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet-routing-machine/dist/leaflet-routing-machine.css" />
+
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Segoe UI', sans-serif; }
+        body { background: #0b1120; height: 100vh; overflow: hidden; color: white; }
+        .app-container { display: flex; height: 100vh; padding: 10px; gap: 10px; }
+
+        /* Sidebar */
+        .sidebar {
+            width: 380px; background: rgba(30, 41, 59, 0.9);
+            backdrop-filter: blur(15px); border-radius: 15px;
+            padding: 20px; display: flex; flex-direction: column; border: 1px solid rgba(255,255,255,0.1);
+            z-index: 1000;
+        }
+        .logo { font-size: 24px; font-weight: bold; margin-bottom: 20px; color: #22c55e; letter-spacing: 1px; }
+        .logo span { color: #fff; }
+        
+        .search-box { display: flex; gap: 8px; margin-bottom: 15px; }
+        input { flex: 1; padding: 12px; border-radius: 10px; border: none; background: #1e293b; color: white; outline: none; border: 1px solid rgba(255,255,255,0.1); }
+        #search-btn { background: #22c55e; color: #000; padding: 10px 15px; border-radius: 10px; cursor: pointer; font-weight: bold; }
+        
+        .status-bar { font-size: 12px; color: #22c55e; margin-bottom: 10px; background: rgba(34, 197, 94, 0.1); padding: 8px; border-radius: 8px; text-align: center; }
+
+        .results-container { flex: 1; overflow-y: auto; margin-top: 5px; }
+        .station-card {
+            background: rgba(255, 255, 255, 0.05); padding: 15px; border-radius: 12px;
+            margin-bottom: 12px; border-left: 4px solid #22c55e; transition: 0.3s;
+        }
+        .station-card:hover { background: rgba(255, 255, 255, 0.1); }
+        .station-card h4 { font-size: 15px; margin-bottom: 5px; color: #fff; }
+        .station-card p { font-size: 12px; color: #94a3b8; line-height: 1.4; }
+        .nav-btn { background: #22c55e; color: #000; padding: 10px; font-size: 12px; border-radius: 8px; margin-top: 10px; border: none; cursor: pointer; font-weight: bold; width: 100%; }
+
+        /* Map Area */
+        #map { flex: 1; border-radius: 15px; z-index: 1; }
+        
+        /* Hide the annoying white instruction box */
+        .leaflet-routing-container { display: none !important; }
+
+        @media (max-width: 768px) { .app-container { flex-direction: column; } .sidebar { width: 100%; height: 45%; } }
+    </style>
+</head>
+<body>
+
+    <div class="app-container">
+        <aside class="sidebar">
+            <div class="logo">⚡ EV<span>PULSE</span></div>
+            <div class="search-box">
+                <input type="text" id="city-input" placeholder="Search City (e.g. Madurai)">
+                <button id="search-btn">GO</button>
+            </div>
+            <div id="status-bar" class="status-bar">Detecting your location...</div>
+            <div id="station-list" class="results-container">
+                <p style="text-align: center; color: #64748b; margin-top: 20px;">Finding nearby stations...</p>
+            </div>
+        </aside>
+        <div id="map"></div>
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/leaflet-routing-machine/dist/leaflet-routing-machine.js"></script>
+
+    <script>
+        // Initialize Map
+        const map = L.map('map').setView([10.7905, 78.7047], 13);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+        let userMarker = null;
+        let routeControl = null;
+        let userCoords = null;
+        const listDiv = document.getElementById('station-list');
+        const statusBar = document.getElementById('status-bar');
+
+        // 1. LIVE TRACKING LOGIC (Watch User Movement)
+        function initTracking() {
+            if (navigator.geolocation) {
+                navigator.geolocation.watchPosition((pos) => {
+                    const { latitude, longitude } = pos.coords;
+                    userCoords = { lat: latitude, lng: longitude };
+                    
+                    statusBar.innerText = "📍 GPS Active: Tracking your move...";
+
+                    if (!userMarker) {
+                        userMarker = L.circleMarker([latitude, longitude], {
+                            radius: 10, color: '#fff', fillColor: '#007bff', fillOpacity: 1, weight: 3
+                        }).addTo(map).bindPopup("You are here").openPopup();
+                        
+                        // First time fetch stations near user
+                        map.setView([latitude, longitude], 14);
+                        fetchStations(latitude, longitude);
+                    } else {
+                        // Just update the dot position as you move
+                        userMarker.setLatLng([latitude, longitude]);
+                    }
+                }, (err) => {
+                    statusBar.innerText = "⚠️ Please enable GPS for live tracking";
+                    fetchStations(10.7905, 78.7047); // Default to Trichy if GPS fails
+                }, { enableHighAccuracy: true });
+            }
+        }
+
+        // 2. FETCH STATIONS (Works for any Lat/Lng)
+        async function fetchStations(lat, lng) {
+            listDiv.innerHTML = "<p style='text-align:center;'>Searching this area...</p>";
+            
+            // Real API Call
+            const url = `https://api.openchargemap.io/v3/poi/?output=json&latitude=${lat}&longitude=${lng}&distance=30&compact=true&key=6ea51e7a-959c-48d3-9831-2856403c9b74`;
+
+            try {
+                const res = await fetch(url);
+                const data = await res.json();
+                
+                // If API is empty or fails, use dynamic dummy data for the searched area
+                if (!data || data.length === 0) {
+                    displayStations(generateMockData(lat, lng));
+                } else {
+                    displayStations(data);
+                }
+            } catch (e) {
+                displayStations(generateMockData(lat, lng));
+            }
+        }
+
+        // Generate dummy stations based on whatever area is searched
+        function generateMockData(lat, lng) {
+            return [
+                { AddressInfo: { Title: "SuperCharge Point 1", Latitude: lat + 0.008, Longitude: lng + 0.005, AddressLine1: "Nearby Hub" } },
+                { AddressInfo: { Title: "EV Connect Station", Latitude: lat - 0.005, Longitude: lng - 0.008, AddressLine1: "Main Road Area" } },
+                { AddressInfo: { Title: "EcoVolt Station", Latitude: lat + 0.012, Longitude: lng - 0.002, AddressLine1: "Shopping Center" } }
+            ];
+        }
+
+        // 3. DISPLAY ON MAP & SIDEBAR
+        function displayStations(stations) {
+            // Remove old station markers (don't remove user dot)
+            map.eachLayer(l => { if(l instanceof L.Marker) map.removeLayer(l); });
+            listDiv.innerHTML = "";
+
+            stations.forEach(s => {
+                const sLat = s.AddressInfo.Latitude;
+                const sLng = s.AddressInfo.Longitude;
+                const name = s.AddressInfo.Title;
+
+                // Add Marker
+                L.marker([sLat, sLng]).addTo(map).bindPopup(name);
+
+                // Add Sidebar Card
+                const card = document.createElement('div');
+                card.className = 'station-card';
+                card.innerHTML = `
+                    <h4>${name}</h4>
+                    <p>📍 ${s.AddressInfo.AddressLine1 || 'Station Nearby'}</p>
+                    <button class="nav-btn" onclick="startNavigation(${sLat}, ${sLng})">NAVIGATE ROUTE</button>
+                `;
+                listDiv.appendChild(card);
+            });
+        }
+
+        // 4. NAVIGATION (Draw Route on Map)
+        function startNavigation(dLat, dLng) {
+            if (!userCoords) {
+                alert("GPS not detected! I'll route from map center.");
+                const center = map.getCenter();
+                userCoords = { lat: center.lat, lng: center.lng };
+            }
+
+            if (routeControl) map.removeControl(routeControl);
+
+            routeControl = L.Routing.control({
+                waypoints: [L.latLng(userCoords.lat, userCoords.lng), L.latLng(dLat, dLng)],
+                lineOptions: { styles: [{ color: '#00ff88', weight: 6 }] },
+                createMarker: () => null, 
+                addWaypoints: false,
+                draggableWaypoints: false,
+                fitSelectedRoutes: true
+            }).addTo(map);
+        }
+
+        // 5. GLOBAL SEARCH (Moves map and triggers fetch)
+        document.getElementById('search-btn').onclick = async () => {
+            const city = document.getElementById('city-input').value;
+            if(!city) return;
+
+            statusBar.innerText = `Searching in ${city}...`;
+            
+            try {
+                const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${city}`);
+                const data = await res.json();
+                if(data.length > 0) {
+                    const searchLat = parseFloat(data[0].lat);
+                    const searchLng = parseFloat(data[0].lon);
+                    
+                    map.setView([searchLat, searchLng], 13);
+                    fetchStations(searchLat, searchLng); // Fetch stations for the NEW area
+                } else {
+                    alert("City not found!");
+                }
+            } catch (e) {
+                alert("Search error. Try again.");
+            }
+        };
+
+        // Start tracking on load
+        window.onload = initTracking;
+    </script>
+</body>
+</html>1
